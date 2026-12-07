@@ -6,15 +6,18 @@ datasources:
     uid: prometheus
     url: http://prometheus:9090
     isDefault: true
+    editable: false
 
   - name: Tempo
     type: tempo
     uid: tempo
     url: http://tempo:3200
+    editable: false
     jsonData:
       tracesToLogsV2:
         datasourceUid: loki
         filterByTraceID: true
+        filterBySpanID: false
         spanStartTimeShift: "-5m"
         spanEndTimeShift: "5m"
 
@@ -22,10 +25,11 @@ datasources:
     type: loki
     uid: loki
     url: http://loki:3100
+    editable: false
     jsonData:
       derivedFields:
         - name: trace_id
           matcherType: label
           matcherRegex: trace_id
           datasourceUid: tempo
-          url: "${__value.raw}"
+          url: "$${__value.raw}"

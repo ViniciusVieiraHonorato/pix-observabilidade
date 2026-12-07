@@ -1,196 +1,217 @@
-# PIX Observabilidade
+# PIX Observabilidade com OpenTelemetry
 
-Projeto de estudo de observabilidade com OpenTelemetry. Uma API PIX simulada gera métricas, traces e logs e envia tudo por OTLP para um OpenTelemetry Collector, que grava cada sinal no backend certo para visualização no Grafana. O objetivo final é uma arquitetura de larga escala, com gateways por sinal e collectors redundantes.
+Projeto prático de observabilidade para uma API PIX simulada. A aplicação gera métricas, traces e logs com OpenTelemetry; a telemetria passa por gateways e workers separados por sinal; Prometheus, Tempo e Loki armazenam os dados; Grafana correlaciona e visualiza tudo.
 
-## Arquitetura alvo
+> Ambiente local de aprendizado. A topologia reproduz princípios de produção, mas não deve ser exposta publicamente sem autenticação, TLS, gestão de segredos e controles de acesso.
+
+## Resultado final
 
 ```mermaid
 flowchart LR
-    APP["App PIX (FastAPI)<br/>SDK OpenTelemetry"]
+    CARGA["load-generator"] --> APP["App PIX\nFastAPI + SDK OTel"]
 
-    APP -- "OTLP" --> GM["gateway-metrics"]
-    APP -- "OTLP" --> GT["gateway-traces"]
-    APP -- "OTLP" --> GL["gateway-logs"]
+    APP -- "métricas OTLP" --> GM["gateway-metrics\n:4317"]
+    APP -- "traces OTLP" --> GT["gateway-traces\n:4327 no host"]
+    APP -- "logs OTLP" --> GL["gateway-logs\n:4337 no host"]
 
-    GM --> CM1["collector-metrics-1"] & CM2["collector-metrics-2"]
-    GT -- "load balancing por trace_id" --> CT1["collector-traces-1"] & CT2["collector-traces-2"]
-    GL --> CL1["collector-logs-1"] & CL2["collector-logs-2"]
+    GM --> WM1["worker-metrics-1"] & WM2["worker-metrics-2"]
+    GT -- "afinidade por trace_id" --> WT1["worker-traces-1"] & WT2["worker-traces-2"]
+    GL -- "afinidade por trace_id" --> WL1["worker-logs-1"] & WL2["worker-logs-2"]
 
-    CM1 & CM2 --> PROM[("Prometheus")]
-    CT1 & CT2 --> TEMPO[("Tempo")]
-    CL1 & CL2 --> LOKI[("Loki")]
-
+    WM1 & WM2 --> PROM[("Prometheus")]
+    WT1 & WT2 --> TEMPO[("Tempo")]
+    WL1 & WL2 --> LOKI[("Loki")]
     PROM & TEMPO & LOKI --> GRAF["Grafana"]
 ```
 
-O desenho completo, com as portas, está em [`docs/arquitetura-otel.excalidraw`](docs/arquitetura-otel.excalidraw). Para abrir, use [excalidraw.com](https://excalidraw.com) (Menu > Abrir).
+O diagrama Excalidraw com portas está em [`docs/arquitetura-otel.excalidraw`](docs/arquitetura-otel.excalidraw). Abra-o em [excalidraw.com](https://excalidraw.com). A apresentação final está em [`docs/apresentacao-final.html`](docs/apresentacao-final.html) e o guia detalhado em [`docs/guia-didatico.md`](docs/guia-didatico.md).
 
-## Estado atual
+## O que foi construído
 
-Hoje há um único collector, que já separa os sinais e envia cada um para o seu backend:
-
-```mermaid
-flowchart LR
-    CARGA["carga.py"] -- "HTTP :8000" --> APP["App PIX + SDK"]
-    APP -- "OTLP :4317" --> COL["otel-collector"]
-    COL -- "métricas" --> PROM[("Prometheus")]
-    COL -- "traces" --> TEMPO[("Tempo")]
-    COL -- "logs" --> LOKI[("Loki")]
-    PROM & TEMPO & LOKI --> GRAF["Grafana :3000"]
-```
-
-| Etapa | Situação |
+| Camada | Implementação |
 |---|---|
-| API PIX com falhas e latência simuladas | Pronto |
-| Instrumentação com o SDK (traces, métricas e logs) | Pronto |
-| Collector simples, com saída no terminal | Pronto |
-| Prometheus, Tempo, Loki e Grafana via Docker Compose | Pronto |
-| Correlação entre trace e log no Grafana | Pronto |
-| Gateways por sinal e collectors redundantes | Próximo passo |
-| Larga escala: tail sampling, filas, `memory_limiter` | Planejado |
-| Dashboards RED e alertas | Planejado |
+| Aplicação | FastAPI com `POST /pix`, `GET /pix/{id}` e `GET /saude` |
+| Três sinais | Métricas, traces e logs gerados pelo SDK Python do OpenTelemetry |
+| Gateways | Um gateway por sinal, recebendo OTLP gRPC e distribuindo aos workers |
+| Workers | Duas réplicas por sinal, com processamento e exportação específicos |
+| Resiliência | `memory_limiter`, batch, retry, fila persistente e volumes por Collector |
+| Traces | Tail sampling: 100% dos erros, 100% acima de 300 ms e 20% dos sucessos rápidos |
+| Backends | Prometheus, Tempo e Loki com persistência local e retenção de 7 dias |
+| Grafana | Datasources, dashboard RED e correlação trace ↔ log provisionados por YAML |
+| Alertas | Taxa de erro acima de 20% por 2 min e ausência de telemetria por 5 min |
+| Operação | Runbook, verificador de saúde e testes controlados de alerta/failover |
 
 ## Estrutura
 
-| Arquivo | O que faz |
-|---|---|
-| `main.py` | A API PIX instrumentada. Cria spans, métricas e logs de negócio. |
-| `telemetria.py` | Configura o SDK: Resource, providers, processadores em lote e exporters OTLP. |
-| `carga.py` | Gera tráfego contínuo de `POST /pix`. |
-| `docker-compose.yml` | Sobe o collector, o Prometheus, o Tempo, o Loki e o Grafana. |
-| `otel/collector.yaml` | O collector em uso: recebe OTLP e envia cada sinal para um backend. |
-| `otel/collector-simples.yaml` | A versão da Aula 2, com exporter `debug`, guardada para comparação. |
-| `prometheus/prometheus.yml` | Promove `service.name`, `service.version` e `deployment.environment.name` a labels. |
-| `tempo/tempo.yaml` | Recebe OTLP por gRPC e guarda os traces em disco. |
-| `grafana/datasources.yaml` | Provisiona os três datasources e a correlação entre trace e log. |
-| `main_v1_sem_telemetria.py` | A versão da API antes da instrumentação, guardada para comparação. |
-| `requirements.txt` | Dependências Python. |
-
-## Endpoints
-
-| Método | Caminho | Resposta |
-|---|---|---|
-| `POST` | `/pix` | `201` com o pagamento criado, ou `503` em cerca de 10% das chamadas (falha simulada do banco central) |
-| `GET` | `/pix/{id}` | `200` com o pagamento, ou `404` se o id não existir |
-| `GET` | `/saude` | `{"status": "ok"}`. Não gera traces, porque health checks são excluídos da instrumentação. |
-
-Os pagamentos ficam em memória e somem quando a aplicação reinicia.
-
-## Portas
-
-| Serviço | Porta no host | Uso |
-|---|---|---|
-| App PIX | 8000 | A API e a documentação em `/docs` |
-| otel-collector | 4317 (gRPC) e 4318 (HTTP) | Recebe OTLP da aplicação |
-| Prometheus | 9090 | Consulta de métricas e tela própria |
-| Tempo | 3200 | Consulta de traces |
-| Loki | 3100 | Consulta de logs |
-| Grafana | 3000 | Visualização |
-
-Dentro da rede do Compose, os serviços se encontram pelo nome (`prometheus:9090`, `tempo:4317`, `loki:3100`). A porta 4317 do Tempo não é publicada no host, porque só o collector escreve nele.
-
-## Telemetria gerada
-
-| Sinal | Nome | Detalhe |
-|---|---|---|
-| Trace | `POST /pix` | Criado automaticamente pelo `FastAPIInstrumentor` |
-| Trace | `consultar_banco_central` | Span filho, criado manualmente. Fica marcado como erro quando o banco central falha. |
-| Métrica | `pix_requisicoes` | Counter com o atributo `resultado` (`sucesso` ou `falha`). No Prometheus aparece como `pix_requisicoes_total`. |
-| Métrica | `pix_banco_central_duracao` | Histogram em segundos, para calcular p95 e p99 |
-| Métrica | `http.server.*` | Métricas HTTP automáticas |
-| Log | `pix criado`, `falha ao consultar banco central`, `pix nao encontrado` | Cada log leva o `trace_id` do span ativo |
-
-Duas regras seguidas no código:
-
-- A chave PIX (CPF, e-mail ou telefone) não entra em nenhum span, métrica ou log, por ser dado pessoal.
-- Valores únicos como `pix.id` ficam em spans e logs, nunca em atributos de métrica nem em labels do Loki, para não explodir a cardinalidade.
-
-## Como rodar
-
-Requisitos: Python 3.10 ou mais novo e Docker. Os comandos abaixo são para Linux ou WSL.
-
-**1. Instalar as dependências**
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+```text
+.
+├── main.py                         # API PIX e telemetria de negócio
+├── telemetria.py                   # Providers, exporters, buckets e flush
+├── carga.py                        # Gerador de carga configurável
+├── Dockerfile                      # Empacota app e gerador
+├── docker-compose.yml              # Topologia completa
+├── otel/
+│   ├── gateway-*.yaml              # Um gateway por sinal
+│   └── worker-*.yaml               # Processamento e exportação por sinal
+├── prometheus/
+│   ├── prometheus.yml
+│   └── alerts.yml
+├── tempo/tempo.yaml
+├── loki/loki.yaml
+├── grafana/
+│   ├── datasources.yaml
+│   ├── dashboards/pix-red.json
+│   └── provisioning/dashboards/dashboards.yaml
+├── scripts/verify_stack.py
+└── docs/
+    ├── arquitetura-otel.excalidraw
+    └── runbook.md
 ```
 
-**2. Subir a pilha de observabilidade**
+## Fundamentos aplicados
+
+### Métricas, traces e logs
+
+| Sinal | Pergunta | Implementação no PIX |
+|---|---|---|
+| Métrica | Quanto acontece? | `pix_requisicoes_total`, taxa de erro e p95 |
+| Trace | Onde a requisição gastou tempo ou falhou? | `POST /pix` e `consultar_banco_central` |
+| Log | Por que aconteceu? | `pix criado` e `falha ao consultar banco central` |
+
+O Grafana permite navegar de uma métrica para um trace e do trace para o log. O `trace_id` liga logs e traces em ambos os sentidos.
+
+### Por que separar gateways e workers?
+
+- Logs podem ter muito mais volume que métricas. A separação evita que um sinal atrase os outros.
+- Cada sinal escala e tem política própria. O worker de traces usa `tail_sampling`; métricas e logs não.
+- Dois workers por sinal diminuem o impacto da indisponibilidade de uma réplica.
+- Gateways concentram roteamento; workers concentram processamento e exportação.
+
+### Decisões de segurança e custo
+
+- A chave PIX nunca entra na telemetria.
+- O valor financeiro exato não entra no trace. A aplicação registra apenas `pix.faixa_valor`.
+- `pix.id`, `trace_id` e `span_id` não viram labels de métrica nem labels indexados do Loki. Eles ficam como atributos ou metadados estruturados para evitar alta cardinalidade.
+- Só as portas de estudo são publicadas em `127.0.0.1`; workers e portas internas de ingestão dos backends ficam na rede Docker.
+
+## Como executar
+
+### Pré-requisitos
+
+- Docker Desktop com integração WSL.
+- Python 3.10+ apenas se você quiser executar a app fora do Docker. A topologia completa já contém a app no Compose.
+
+### Iniciar
 
 ```bash
-docker compose config --quiet && echo "compose ok"
-docker compose up -d
+docker compose config --quiet
+docker compose up -d --build
 docker compose ps
+python3 scripts/verify_stack.py
 ```
 
-Os 5 serviços devem aparecer como `Up`. Para confirmar que cada backend está pronto:
+Acesse:
+
+| Serviço | URL |
+|---|---|
+| API e Swagger | http://localhost:8000/docs |
+| Grafana | http://localhost:3000 |
+| Dashboard RED | http://localhost:3000/d/pix-red/pix-red-e-correlacao |
+| Prometheus | http://localhost:9090 |
+| Tempo | http://localhost:3200 |
+| Loki | http://localhost:3100 |
+
+### Gerar tráfego
 
 ```bash
-curl -s localhost:9090/-/ready; echo
-curl -s localhost:3200/ready; echo
-curl -s localhost:3100/ready; echo
-curl -s localhost:3000/api/health; echo
+# Carga contínua: pare com docker compose --profile load stop load-generator
+docker compose --profile load up -d load-generator
+
+# Carga limitada a 60 segundos
+LOAD_DURATION_SECONDS=60 docker compose --profile load up -d --force-recreate load-generator
+
+docker compose logs -f load-generator
 ```
 
-**3. Subir a API** (terminal 1)
+### Parar
 
 ```bash
-source .venv/bin/activate
-uvicorn main:app --reload --port 8000
+# Preserva volumes e dados
+docker compose down
+
+# Remove também todos os dados locais
+docker compose down -v
 ```
 
-**4. Gerar tráfego** (terminal 2)
+## Dashboard RED
 
-```bash
-source .venv/bin/activate
-python carga.py
-```
+O dashboard `PIX — RED e correlação` já é provisionado no Grafana e contém:
 
-**5. Abrir o Grafana** em `http://localhost:3000` e ir em **Explore**. O acesso é anônimo, com permissão de administrador, e serve só para estudo.
+- taxa de erro;
+- PIX por segundo, separados por `sucesso` e `falha`;
+- p95 da chamada ao banco central;
+- p95 HTTP por rota;
+- logs de falha do Loki;
+- alertas ativos e total de tentativas.
 
-**Para desligar:** `docker compose down`. Para apagar também os traces guardados, use `docker compose down -v`.
-
-## Consultas úteis
-
-**Prometheus (PromQL)**
+Consultas úteis:
 
 ```promql
-# PIX por segundo, separados por resultado
+# Vazão por resultado
 sum by (resultado) (rate(pix_requisicoes_total[1m]))
 
-# Taxa de erro (deve ficar perto de 0.10)
-sum(rate(pix_requisicoes_total{resultado="falha"}[5m])) / sum(rate(pix_requisicoes_total[5m]))
+# Taxa de erro
+sum(rate(pix_requisicoes_total{resultado="falha"}[5m]))
+/
+clamp_min(sum(rate(pix_requisicoes_total[5m])), 0.000001)
+
+# p95 da chamada simulada ao banco central
+histogram_quantile(
+  0.95,
+  sum by (le) (rate(pix_banco_central_duracao_seconds_bucket[5m]))
+)
 ```
 
-**Tempo (TraceQL)**
-
-```
+```traceql
 { resource.service.name = "servico-pix" && status = error }
 ```
 
-**Loki (LogQL)**
-
 ```logql
-{service_name="servico-pix"}
 {service_name="servico-pix"} |= "falha"
 ```
 
-**Correlação:** num trace aberto no Tempo, o botão **Logs for this trace** busca no Loki os logs com o mesmo `trace_id`. No sentido contrário, o campo `trace_id` de um log leva ao trace no Tempo.
+## Alertas e testes
 
-## Problemas comuns
+As regras estão em `prometheus/alerts.yml`.
 
-| Sintoma | Causa | Solução |
-|---|---|---|
-| `not a directory` ao subir um contêiner | O Docker rodou antes de o arquivo montado existir e criou uma pasta com esse nome | Apague a pasta, crie o arquivo e suba de novo. Confira com `ls -la` antes. |
-| Um serviço fica `Exited` no `docker compose ps` | O programa recusou a própria configuração | Veja o motivo com `docker compose logs nome-do-servico` |
-| `field X already set` ou erro de YAML | Conteúdo colado duas vezes ou indentação errada | Confira com `cat` e `grep -c` antes de subir |
-| Loki responde `Ingester not ready` | Ele espera 15 segundos de propósito antes de ficar pronto | Espere e consulte de novo |
-| `Failed to export` na API | O collector não está rodando | Suba a pilha antes da API |
-| `Address already in use` | Outra instância já ocupa a porta 8000 | Encerre a instância anterior |
-| Gráfico vazio no Grafana | Nome da métrica diferente, ou dados ainda não chegaram | Espere 30 segundos e procure o nome no **Metrics browser** |
+| Regra | Condição |
+|---|---|
+| `PixHighErrorRate` | Falhas acima de 20% por 2 minutos |
+| `PixTelemetryMissing` | Ausência de `pix_requisicoes_total` por 5 minutos |
 
-## Stack
+O alerta de erro foi validado com um incidente controlado de 100% de falha. Ele entrou em estado `firing` com valor `1.0`; ao final a aplicação foi restaurada para 10% de falha simulada.
 
-Python, FastAPI, OpenTelemetry SDK, OpenTelemetry Collector Contrib, Prometheus, Grafana Tempo, Grafana Loki, Grafana e Docker Compose.
+O teste de failover também foi executado: um worker de logs foi parado por 25 segundos e restaurado. A API permaneceu saudável, a métrica total cresceu de 432 para 610 e os logs voltaram a aparecer após a réplica retornar.
+
+Consulte [`docs/runbook.md`](docs/runbook.md) para os comandos detalhados de operação e recuperação.
+
+## Limitações e caminho para produção
+
+| Local | Produção |
+|---|---|
+| Docker Compose | Kubernetes ou orquestrador equivalente |
+| Lista estática de workers | Descoberta dinâmica via Service/EndpointSlice ou DNS de serviço headless |
+| Prometheus local | Mimir, Thanos ou Prometheus distribuído |
+| Tempo e Loki em disco local | Armazenamento de objetos, como S3 ou GCS |
+| Grafana anônimo | SSO, RBAC, TLS e segregação por time |
+| Imagens fixadas por tag | Tags imutáveis/digests e processo de atualização controlada |
+
+O componente `load_balancing` do Collector 0.166.0 é Beta para traces e logs, mas Alpha para métricas. A topologia é adequada para estudo e demonstração; antes de produção, valide esse componente na versão escolhida ou use um balanceador dedicado para métricas.
+
+## Referências
+
+- [OpenTelemetry Collector: Load Balancing Exporter](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/exporter/loadbalancingexporter)
+- [OpenTelemetry Collector: Tail Sampling Processor](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/processor/tailsamplingprocessor)
+- [Prometheus: ingestão OTLP](https://prometheus.io/docs/guides/opentelemetry/)
+- [Loki: logs OpenTelemetry](https://grafana.com/docs/loki/latest/send-data/otel/)
+- [Grafana: provisioning de alertas](https://grafana.com/docs/grafana/latest/alerting/set-up/provision-alerting-resources/file-provisioning/)

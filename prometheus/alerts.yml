@@ -1,0 +1,26 @@
+groups:
+  - name: servico-pix
+    rules:
+      - alert: PixHighErrorRate
+        expr: |
+          sum(rate(pix_requisicoes_total{resultado="falha"}[2m]))
+          /
+          clamp_min(sum(rate(pix_requisicoes_total[2m])), 0.000001)
+          > 0.20
+        for: 2m
+        labels:
+          severity: warning
+          service: servico-pix
+        annotations:
+          summary: "Taxa de erro do PIX acima de 20%"
+          description: "Mais de 20% das tentativas de PIX falharam por 2 minutos."
+
+      - alert: PixTelemetryMissing
+        expr: absent_over_time(pix_requisicoes_total[5m])
+        for: 1m
+        labels:
+          severity: critical
+          service: servico-pix
+        annotations:
+          summary: "Telemetria do PIX ausente"
+          description: "Nenhuma métrica pix_requisicoes_total chegou nos últimos 5 minutos."

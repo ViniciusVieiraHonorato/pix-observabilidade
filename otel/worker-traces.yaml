@@ -1,0 +1,66 @@
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  tail_sampling:
+    decision_wait: 2s
+    num_traces: 10000
+    expected_new_traces_per_sec: 500
+    decision_cache:
+      sampled_cache_size: 100000
+      non_sampled_cache_size: 100000
+    policies:
+      - name: manter-erros
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: manter-lentos
+        type: latency
+        latency:
+          threshold_ms: 300
+      - name: amostrar-sucessos
+        type: probabilistic
+        probabilistic:
+          hash_salt: pix-observabilidade
+          sampling_percentage: 20
+  batch:
+    timeout: 1s
+    send_batch_size: 1024
+
+exporters:
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+    timeout: 10s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 1s
+      max_interval: 10s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 5000
+      storage: file_storage/worker
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+  file_storage/worker:
+    directory: /var/lib/otelcol
+
+service:
+  extensions: [health_check, file_storage/worker]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling, batch]
+      exporters: [otlp_grpc/tempo]

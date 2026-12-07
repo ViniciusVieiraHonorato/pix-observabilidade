@@ -1,49 +1,222 @@
+x-collector: &collector
+  image: otel/opentelemetry-collector-contrib:0.166.0
+  restart: unless-stopped
+  stop_grace_period: 20s
+  depends_on:
+    otel-storage-init:
+      condition: service_completed_successfully
+
 services:
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.166.0
+  otel-storage-init:
+    image: busybox:1.37
+    user: "0:0"
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - |
+        for diretorio in /data/*; do
+          chown -R 10001:10001 "$$diretorio"
+        done
+    volumes:
+      - gateway-metrics-data:/data/gateway-metrics
+      - gateway-traces-data:/data/gateway-traces
+      - gateway-logs-data:/data/gateway-logs
+      - worker-metrics-1-data:/data/worker-metrics-1
+      - worker-metrics-2-data:/data/worker-metrics-2
+      - worker-traces-1-data:/data/worker-traces-1
+      - worker-traces-2-data:/data/worker-traces-2
+      - worker-logs-1-data:/data/worker-logs-1
+      - worker-logs-2-data:/data/worker-logs-2
+
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      SERVICE_VERSION: "1.0.0"
+      DEPLOYMENT_ENV: dev
+      PIX_FAILURE_RATE: ${PIX_FAILURE_RATE:-0.10}
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: gateway-metrics:4317
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: gateway-traces:4317
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: gateway-logs:4317
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      - gateway-metrics
+      - gateway-traces
+      - gateway-logs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/saude')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  load-generator:
+    build: .
+    profiles: [load]
+    command: ["python", "carga.py"]
+    environment:
+      PIX_API_URL: http://app:8000
+      LOAD_DURATION_SECONDS: ${LOAD_DURATION_SECONDS:-0}
+      LOAD_INTERVAL_MIN: ${LOAD_INTERVAL_MIN:-0.1}
+      LOAD_INTERVAL_MAX: ${LOAD_INTERVAL_MAX:-0.5}
+    depends_on:
+      app:
+        condition: service_healthy
+
+  gateway-metrics:
+    <<: *collector
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
     volumes:
-      - ./otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - ./otel/gateway-metrics.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - gateway-metrics-data:/var/lib/otelcol
     ports:
-      - "4317:4317"
-      - "4318:4318"
-    depends_on: [prometheus, tempo, loki]
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:13133:13133"
+
+  gateway-traces:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/gateway-traces.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - gateway-traces-data:/var/lib/otelcol
+    ports:
+      - "127.0.0.1:4327:4317"
+      - "127.0.0.1:13134:13133"
+
+  gateway-logs:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/gateway-logs.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - gateway-logs-data:/var/lib/otelcol
+    ports:
+      - "127.0.0.1:4337:4317"
+      - "127.0.0.1:13135:13133"
+
+  worker-metrics-1:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/worker-metrics.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - worker-metrics-1-data:/var/lib/otelcol
+    networks:
+      default:
+        aliases: [worker-metrics]
+
+  worker-metrics-2:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/worker-metrics.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - worker-metrics-2-data:/var/lib/otelcol
+    networks:
+      default:
+        aliases: [worker-metrics]
+
+  worker-traces-1:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/worker-traces.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - worker-traces-1-data:/var/lib/otelcol
+    networks:
+      default:
+        aliases: [worker-traces]
+
+  worker-traces-2:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/worker-traces.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - worker-traces-2-data:/var/lib/otelcol
+    networks:
+      default:
+        aliases: [worker-traces]
+
+  worker-logs-1:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/worker-logs.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - worker-logs-1-data:/var/lib/otelcol
+    networks:
+      default:
+        aliases: [worker-logs]
+
+  worker-logs-2:
+    <<: *collector
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./otel/worker-logs.yaml:/etc/otelcol-contrib/config.yaml:ro
+      - worker-logs-2-data:/var/lib/otelcol
+    networks:
+      default:
+        aliases: [worker-logs]
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --web.enable-otlp-receiver
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.wal-compression
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/rules/alerts.yml:ro
+      - prometheus-data:/prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
   tempo:
     image: grafana/tempo:3.0.0
+    restart: unless-stopped
     command: ["-target=all", "-config.file=/etc/tempo.yaml"]
     volumes:
       - ./tempo/tempo.yaml:/etc/tempo.yaml:ro
       - tempo-data:/var/tempo
     ports:
-      - "3200:3200"
+      - "127.0.0.1:3200:3200"
 
   loki:
-    image: grafana/loki:latest
-    command: ["-config.file=/etc/loki/local-config.yaml"]
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.3.2
+    restart: unless-stopped
     environment:
-      - GF_AUTH_ANONYMOUS_ENABLED=true
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
     volumes:
       - ./grafana/datasources.yaml:/etc/grafana/provisioning/datasources/datasources.yaml:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on: [prometheus, tempo, loki]
 
 volumes:
+  gateway-metrics-data:
+  gateway-traces-data:
+  gateway-logs-data:
+  worker-metrics-1-data:
+  worker-metrics-2-data:
+  worker-traces-1-data:
+  worker-traces-2-data:
+  worker-logs-1-data:
+  worker-logs-2-data:
+  prometheus-data:
   tempo-data:
+  loki-data:
+  grafana-data:
