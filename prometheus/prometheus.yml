@@ -10,3 +10,9 @@ otlp:
     - service.name
     - service.version
     - deployment.environment.name
+
+scrape_configs:
+  - job_name: pix-architecture-health
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["app:8000"]

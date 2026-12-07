@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from opentelemetry import metrics, trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from pydantic import BaseModel, Field
@@ -164,7 +164,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Servico PIX", version="1.0.0", lifespan=lifespan)
-FastAPIInstrumentor.instrument_app(app, excluded_urls="saude,arquitetura")
+FastAPIInstrumentor.instrument_app(app, excluded_urls="saude,arquitetura,metrics")
 
 pagamentos: dict[str, dict] = {}
 
@@ -254,6 +254,16 @@ async def probe_componente(
         }
 
 
+async def coletar_probes() -> list[dict[str, Any]]:
+    timeout = httpx.Timeout(2.0, connect=1.0)
+    async with httpx.AsyncClient(timeout=timeout) as cliente:
+        return list(
+            await asyncio.gather(
+                *(probe_componente(cliente, componente) for componente in COMPONENTES_ARQUITETURA)
+            )
+        )
+
+
 async def consulta_prometheus(
     cliente: httpx.AsyncClient, consulta: str
 ) -> float | None:
@@ -308,9 +318,7 @@ async def arquitetura_animada() -> FileResponse:
 async def status_arquitetura() -> dict[str, Any]:
     timeout = httpx.Timeout(2.0, connect=1.0)
     async with httpx.AsyncClient(timeout=timeout) as cliente:
-        probes = await asyncio.gather(
-            *(probe_componente(cliente, componente) for componente in COMPONENTES_ARQUITETURA)
-        )
+        probes = await coletar_probes()
         sucesso_rps, falha_rps, p95_bc, alertas = await asyncio.gather(
             consulta_prometheus(
                 cliente,
@@ -391,6 +399,42 @@ async def status_arquitetura() -> dict[str, Any]:
             "Traces usam tail sampling: nem todo sucesso rápido aparece no Tempo.",
         ],
     }
+
+
+@app.get("/metrics", include_in_schema=False)
+async def metricas_topologia() -> PlainTextResponse:
+    """Expõe saúde da topologia para histórico e painéis no Prometheus."""
+    probes = await coletar_probes()
+    componentes = [
+        {
+            "id": "app",
+            "nome": "App PIX",
+            "papel": "Aplicação",
+            "sinal": "all",
+            "state": "healthy",
+            "probe_ms": 0,
+        },
+        *probes,
+    ]
+    linhas = [
+        "# HELP pix_architecture_component_up Estado do último probe da arquitetura.",
+        "# TYPE pix_architecture_component_up gauge",
+        "# HELP pix_architecture_component_probe_seconds Duração do último probe em segundos.",
+        "# TYPE pix_architecture_component_probe_seconds gauge",
+    ]
+    for componente in componentes:
+        labels = (
+            f'component="{componente["id"]}",'
+            f'role="{componente["papel"]}",'
+            f'signal="{componente["sinal"]}"'
+        )
+        up = 1 if componente["state"] == "healthy" else 0
+        probe_seconds = (componente["probe_ms"] or 0) / 1000
+        linhas.append(f"pix_architecture_component_up{{{labels}}} {up}")
+        linhas.append(
+            f"pix_architecture_component_probe_seconds{{{labels}}} {probe_seconds:.6f}"
+        )
+    return PlainTextResponse("\n".join(linhas) + "\n", media_type="text/plain")
 
 
 @app.get("/saude")

@@ -1,0 +1,80 @@
+{
+  "annotations": {"list": []},
+  "editable": false,
+  "graphTooltip": 1,
+  "links": [
+    {"title": "Arquitetura animada", "type": "link", "url": "http://localhost:8000/arquitetura", "targetBlank": true},
+    {"title": "Dashboard RED", "type": "link", "url": "/d/pix-red/pix-red-e-correlacao", "targetBlank": false},
+    {"title": "Prometheus", "type": "link", "url": "http://localhost:9090", "targetBlank": true},
+    {"title": "Tempo", "type": "link", "url": "http://localhost:3200", "targetBlank": true},
+    {"title": "Loki", "type": "link", "url": "http://localhost:3100", "targetBlank": true}
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "Componentes saudáveis",
+      "type": "stat",
+      "gridPos": {"h": 7, "w": 6, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "sum(pix_architecture_component_up)", "legendFormat": "saudáveis"}],
+      "fieldConfig": {"defaults": {"decimals": 0, "min": 0, "max": 14, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "yellow", "value": 10}, {"color": "green", "value": 14}]}}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "values": false}, "colorMode": "background", "graphMode": "area", "textMode": "auto"}
+    },
+    {
+      "id": 2,
+      "title": "Saúde por componente",
+      "type": "status-history",
+      "gridPos": {"h": 12, "w": 18, "x": 6, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "pix_architecture_component_up", "legendFormat": "{{component}}"}],
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "down", "color": "red"}, "1": {"text": "up", "color": "green"}}}], "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "options": {"showValue": "never", "legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single"}}
+    },
+    {
+      "id": 3,
+      "title": "Tempo de probe por componente",
+      "type": "timeseries",
+      "gridPos": {"h": 9, "w": 12, "x": 0, "y": 7},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "1000 * pix_architecture_component_probe_seconds", "legendFormat": "{{component}}"}],
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
+      "options": {"legend": {"displayMode": "table", "placement": "bottom"}, "tooltip": {"mode": "multi"}}
+    },
+    {
+      "id": 4,
+      "title": "PIX por segundo",
+      "type": "timeseries",
+      "gridPos": {"h": 9, "w": 12, "x": 12, "y": 12},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "sum by (resultado) (rate(pix_requisicoes_total[$__rate_interval]))", "legendFormat": "{{resultado}}"}],
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}
+    },
+    {
+      "id": 5,
+      "title": "Taxa de erro",
+      "type": "stat",
+      "gridPos": {"h": 7, "w": 6, "x": 0, "y": 16},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{"refId": "A", "expr": "100 * sum(rate(pix_requisicoes_total{resultado=\"falha\"}[$__rate_interval])) / clamp_min(sum(rate(pix_requisicoes_total[$__rate_interval])), 0.000001)", "legendFormat": "erros"}],
+      "fieldConfig": {"defaults": {"unit": "percent", "min": 0, "max": 100, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 10}, {"color": "red", "value": 20}]}}, "overrides": []},
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"], "values": false}, "colorMode": "background", "graphMode": "area", "textMode": "auto"}
+    },
+    {
+      "id": 6,
+      "title": "Acessos e camadas",
+      "type": "text",
+      "gridPos": {"h": 7, "w": 18, "x": 6, "y": 21},
+      "options": {"mode": "markdown", "content": "### Navegação\n- [Arquitetura animada](http://localhost:8000/arquitetura)\n- [Dashboard RED](/d/pix-red/pix-red-e-correlacao)\n- [Prometheus](http://localhost:9090) · [Tempo](http://localhost:3200) · [Loki](http://localhost:3100)\n\nA animação mostra probes reais e taxa observada. O painel de saúde preserva o histórico em Prometheus."}
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 42,
+  "tags": ["pix", "arquitetura", "health", "opentelemetry"],
+  "templating": {"list": []},
+  "time": {"from": "now-15m", "to": "now"},
+  "timezone": "browser",
+  "title": "PIX — Arquitetura ao vivo",
+  "uid": "pix-architecture-live",
+  "version": 1
+}

@@ -152,6 +152,8 @@ A página consulta `GET /api/arquitetura/status` a cada cinco segundos. Os botõ
 
 - saúde individual da app, gateways, workers e backends;
 - latência de cada probe ao selecionar um nó;
+- visão interna do componente selecionado, incluindo as etapas do pipeline;
+- botões para abrir o dashboard de arquitetura, dashboard RED, Swagger e a interface do backend correspondente;
 - taxa de sucesso/falha, taxa de erro e p95 do banco central, consultados no Prometheus;
 - alertas `pending` ou `firing` do Prometheus;
 - linhas tracejadas e nó vermelho quando uma réplica falha.
@@ -196,6 +198,16 @@ histogram_quantile(
 ```logql
 {service_name="servico-pix"} |= "falha"
 ```
+
+## Dashboard de arquitetura
+
+O dashboard `PIX — Arquitetura ao vivo` está em:
+
+```text
+http://localhost:3000/d/pix-architecture-live/pix-arquitetura-ao-vivo
+```
+
+Ele mantém histórico de saúde dos 14 componentes no Prometheus, mostra o tempo de probe de cada um e traz links para a arquitetura animada, dashboard RED, Prometheus, Tempo e Loki.
 
 ## Alertas e testes
 
