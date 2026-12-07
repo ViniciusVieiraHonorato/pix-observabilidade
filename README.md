@@ -148,7 +148,7 @@ docker compose down -v
 
 A aplicação também expõe uma visualização em `http://localhost:8000/arquitetura`.
 
-A página consulta `GET /api/arquitetura/status` a cada cinco segundos. Ela desenha os 14 componentes da topologia, anima os três caminhos de sinal e mostra:
+A página consulta `GET /api/arquitetura/status` a cada cinco segundos. Os botões **Enviar 1 PIX** e **Gerar 10 PIX** chamam o `POST /pix` real da aplicação e mostram o resultado do lote antes de atualizar os sinais consolidados.
 
 - saúde individual da app, gateways, workers e backends;
 - latência de cada probe ao selecionar um nó;
