@@ -116,6 +116,7 @@ Acesse:
 |---|---|
 | API e Swagger | http://localhost:8000/docs |
 | Grafana | http://localhost:3000 |
+| Arquitetura ao vivo | http://localhost:8000/arquitetura |
 | Dashboard RED | http://localhost:3000/d/pix-red/pix-red-e-correlacao |
 | Prometheus | http://localhost:9090 |
 | Tempo | http://localhost:3200 |
@@ -142,6 +143,22 @@ docker compose down
 # Remove também todos os dados locais
 docker compose down -v
 ```
+
+## Arquitetura ao vivo
+
+A aplicação também expõe uma visualização em `http://localhost:8000/arquitetura`.
+
+A página consulta `GET /api/arquitetura/status` a cada cinco segundos. Ela desenha os 14 componentes da topologia, anima os três caminhos de sinal e mostra:
+
+- saúde individual da app, gateways, workers e backends;
+- latência de cada probe ao selecionar um nó;
+- taxa de sucesso/falha, taxa de erro e p95 do banco central, consultados no Prometheus;
+- alertas `pending` ou `firing` do Prometheus;
+- linhas tracejadas e nó vermelho quando uma réplica falha.
+
+O painel é intencionalmente honesto: um nó verde significa que o probe respondeu naquele instante, não que cada evento chegou ao backend. Também declara que traces são amostrados pelo tail sampling.
+
+A linguagem visual foi inspirada no conceito de nós, arestas e pacotes animados do [Open Labs](https://github.com/CabriniJr/open-labs), mas foi implementada do zero para esta topologia e seus dados reais.
 
 ## Dashboard RED
 

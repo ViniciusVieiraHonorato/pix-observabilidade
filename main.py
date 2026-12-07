@@ -5,8 +5,12 @@ import random
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from opentelemetry import metrics, trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from pydantic import BaseModel, Field
@@ -17,6 +21,7 @@ telemetria = configurar_telemetria("servico-pix")
 tracer = trace.get_tracer("pix")
 meter = metrics.get_meter("pix")
 logger = logging.getLogger("pix")
+STATIC_DIR = Path(__file__).parent / "static"
 
 pix_total = meter.create_counter(
     "pix_requisicoes",
@@ -27,6 +32,100 @@ duracao_bc = meter.create_histogram(
     "pix_banco_central_duracao",
     unit="s",
     description="Tempo de resposta do banco central",
+)
+
+COMPONENTES_ARQUITETURA = (
+    {
+        "id": "gateway-metrics",
+        "nome": "Gateway métricas",
+        "papel": "Gateway",
+        "sinal": "metrics",
+        "url": "http://gateway-metrics:13133/",
+    },
+    {
+        "id": "gateway-traces",
+        "nome": "Gateway traces",
+        "papel": "Gateway",
+        "sinal": "traces",
+        "url": "http://gateway-traces:13133/",
+    },
+    {
+        "id": "gateway-logs",
+        "nome": "Gateway logs",
+        "papel": "Gateway",
+        "sinal": "logs",
+        "url": "http://gateway-logs:13133/",
+    },
+    {
+        "id": "worker-metrics-1",
+        "nome": "Worker métricas 1",
+        "papel": "Worker",
+        "sinal": "metrics",
+        "url": "http://worker-metrics-1.:13133/",
+    },
+    {
+        "id": "worker-metrics-2",
+        "nome": "Worker métricas 2",
+        "papel": "Worker",
+        "sinal": "metrics",
+        "url": "http://worker-metrics-2.:13133/",
+    },
+    {
+        "id": "worker-traces-1",
+        "nome": "Worker traces 1",
+        "papel": "Worker",
+        "sinal": "traces",
+        "url": "http://worker-traces-1.:13133/",
+    },
+    {
+        "id": "worker-traces-2",
+        "nome": "Worker traces 2",
+        "papel": "Worker",
+        "sinal": "traces",
+        "url": "http://worker-traces-2.:13133/",
+    },
+    {
+        "id": "worker-logs-1",
+        "nome": "Worker logs 1",
+        "papel": "Worker",
+        "sinal": "logs",
+        "url": "http://worker-logs-1.:13133/",
+    },
+    {
+        "id": "worker-logs-2",
+        "nome": "Worker logs 2",
+        "papel": "Worker",
+        "sinal": "logs",
+        "url": "http://worker-logs-2.:13133/",
+    },
+    {
+        "id": "prometheus",
+        "nome": "Prometheus",
+        "papel": "Backend de métricas",
+        "sinal": "metrics",
+        "url": "http://prometheus:9090/-/ready",
+    },
+    {
+        "id": "tempo",
+        "nome": "Tempo",
+        "papel": "Backend de traces",
+        "sinal": "traces",
+        "url": "http://tempo:3200/ready",
+    },
+    {
+        "id": "loki",
+        "nome": "Loki",
+        "papel": "Backend de logs",
+        "sinal": "logs",
+        "url": "http://loki:3100/ready",
+    },
+    {
+        "id": "grafana",
+        "nome": "Grafana",
+        "papel": "Visualização",
+        "sinal": "all",
+        "url": "http://grafana:3000/api/health",
+    },
 )
 
 
@@ -65,7 +164,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Servico PIX", version="1.0.0", lifespan=lifespan)
-FastAPIInstrumentor.instrument_app(app, excluded_urls=r".*/saude$")
+FastAPIInstrumentor.instrument_app(app, excluded_urls="saude,arquitetura")
 
 pagamentos: dict[str, dict] = {}
 
@@ -126,6 +225,172 @@ def buscar_pix(pix_id: str):
         logger.warning("pix nao encontrado", extra={"pix.id": pix_id})
         raise HTTPException(status_code=404, detail="pix nao encontrado")
     return pagamentos[pix_id]
+
+
+async def probe_componente(
+    cliente: httpx.AsyncClient, componente: dict[str, str]
+) -> dict[str, Any]:
+    inicio = time.perf_counter()
+    try:
+        resposta = await cliente.get(componente["url"])
+        latencia_ms = round((time.perf_counter() - inicio) * 1000, 1)
+        saudavel = 200 <= resposta.status_code < 300
+        return {
+            **componente,
+            "state": "healthy" if saudavel else "down",
+            "probe_ms": latencia_ms,
+            "detail": (
+                "Disponível"
+                if saudavel
+                else f"HTTP {resposta.status_code}: {resposta.text[:100]}"
+            ),
+        }
+    except httpx.HTTPError as erro:
+        return {
+            **componente,
+            "state": "down",
+            "probe_ms": None,
+            "detail": f"{type(erro).__name__}: {erro}",
+        }
+
+
+async def consulta_prometheus(
+    cliente: httpx.AsyncClient, consulta: str
+) -> float | None:
+    try:
+        resposta = await cliente.get(
+            "http://prometheus:9090/api/v1/query",
+            params={"query": consulta},
+        )
+        resposta.raise_for_status()
+        resultado = resposta.json()["data"]["result"]
+        if not resultado:
+            return None
+        return float(resultado[0]["value"][1])
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return None
+
+
+async def alertas_prometheus(cliente: httpx.AsyncClient) -> list[dict[str, str]]:
+    try:
+        resposta = await cliente.get("http://prometheus:9090/api/v1/alerts")
+        resposta.raise_for_status()
+        alertas = resposta.json()["data"]["alerts"]
+        return [
+            {
+                "name": alerta["labels"].get("alertname", "alerta-sem-nome"),
+                "state": alerta.get("state", "unknown"),
+                "severity": alerta["labels"].get("severity", "unknown"),
+                "description": alerta["annotations"].get(
+                    "description", alerta["annotations"].get("summary", "")
+                ),
+            }
+            for alerta in alertas
+            if alerta.get("state") in {"pending", "firing"}
+        ]
+    except (httpx.HTTPError, KeyError, TypeError):
+        return [
+            {
+                "name": "Prometheus indisponível",
+                "state": "unknown",
+                "severity": "warning",
+                "description": "Não foi possível consultar regras e alertas.",
+            }
+        ]
+
+
+@app.get("/arquitetura", include_in_schema=False)
+async def arquitetura_animada() -> FileResponse:
+    return FileResponse(STATIC_DIR / "arquitetura.html")
+
+
+@app.get("/api/arquitetura/status", include_in_schema=False)
+async def status_arquitetura() -> dict[str, Any]:
+    timeout = httpx.Timeout(2.0, connect=1.0)
+    async with httpx.AsyncClient(timeout=timeout) as cliente:
+        probes = await asyncio.gather(
+            *(probe_componente(cliente, componente) for componente in COMPONENTES_ARQUITETURA)
+        )
+        sucesso_rps, falha_rps, p95_bc, alertas = await asyncio.gather(
+            consulta_prometheus(
+                cliente,
+                'sum(rate(pix_requisicoes_total{resultado="sucesso"}[1m]))',
+            ),
+            consulta_prometheus(
+                cliente,
+                'sum(rate(pix_requisicoes_total{resultado="falha"}[1m]))',
+            ),
+            consulta_prometheus(
+                cliente,
+                "histogram_quantile(0.95, sum by (le) (rate(pix_banco_central_duracao_seconds_bucket[5m])))",
+            ),
+            alertas_prometheus(cliente),
+        )
+
+    taxa_erro = None
+    if sucesso_rps is not None and falha_rps is not None:
+        total = sucesso_rps + falha_rps
+        taxa_erro = falha_rps / total if total else 0.0
+
+    componentes = [
+        {
+            "id": "app",
+            "nome": "App PIX",
+            "papel": "Aplicação",
+            "sinal": "all",
+            "state": "healthy",
+            "probe_ms": 0,
+            "detail": "Esta página está sendo servida pela aplicação.",
+        },
+        *probes,
+    ]
+    indisponiveis = [item for item in componentes if item["state"] == "down"]
+    sistema_state = "down" if indisponiveis else "healthy"
+    if sistema_state == "healthy" and any(
+        alerta["state"] == "firing" for alerta in alertas
+    ):
+        sistema_state = "degraded"
+
+    tem_trafego = (sucesso_rps or 0) + (falha_rps or 0) > 0
+    fluxos = [
+        {
+            "signal": "metrics",
+            "rate": (sucesso_rps or 0) + (falha_rps or 0),
+            "state": "flowing" if tem_trafego else "idle",
+            "note": "Taxa observada no Prometheus.",
+        },
+        {
+            "signal": "traces",
+            "rate": (sucesso_rps or 0) + (falha_rps or 0),
+            "state": "sampled" if tem_trafego else "idle",
+            "note": "Erros e traces lentos são mantidos; sucessos rápidos são amostrados.",
+        },
+        {
+            "signal": "logs",
+            "rate": (sucesso_rps or 0) + (falha_rps or 0),
+            "state": "flowing" if tem_trafego else "idle",
+            "note": "Taxa inferida das requisições; disponibilidade confirmada por probes.",
+        },
+    ]
+
+    return {
+        "generated_at": time.time(),
+        "refresh_seconds": 5,
+        "system_state": sistema_state,
+        "components": componentes,
+        "flows": fluxos,
+        "metrics": {
+            "success_rps": sucesso_rps,
+            "failure_rps": falha_rps,
+            "error_rate": taxa_erro,
+            "bank_central_p95_seconds": p95_bc,
+        },
+        "alerts": alertas,
+        "limitations": [
+            "Verde significa que o probe respondeu agora; não prova entrega fim a fim de cada evento.",
+            "Traces usam tail sampling: nem todo sucesso rápido aparece no Tempo.",
+        ],
+    }
 
 
 @app.get("/saude")

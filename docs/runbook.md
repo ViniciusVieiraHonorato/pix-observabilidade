@@ -58,6 +58,7 @@ docker compose down -v
 | Tempo | `http://localhost:3200/ready` | Pronto para traces |
 | Loki | `http://localhost:3100/ready` | Pronto para logs |
 | Grafana | `http://localhost:3000/api/health` | Banco interno do Grafana |
+| Arquitetura animada | `http://localhost:8000/arquitetura` | Saúde visual e sinais ao vivo |
 
 Verificação rápida:
 
@@ -137,6 +138,17 @@ curl -fsS localhost:8000/saude
 ```
 
 No ambiente validado, a API continuou saudável e a métrica total subiu de 432 para 610 enquanto um worker de logs ficou parado. Os logs voltaram a aparecer após a réplica retornar.
+
+## Arquitetura animada
+
+Abra `http://localhost:8000/arquitetura` para acompanhar os 14 componentes da topologia. A página consulta um snapshot a cada cinco segundos e:
+
+- anima métricas, traces e logs quando há tráfego observado;
+- muda o nó para vermelho e as arestas relacionadas para tracejado quando uma sonda falha;
+- mostra latência, última resposta e mensagem de erro ao selecionar um nó;
+- apresenta alertas ativos e indicadores do Prometheus.
+
+A página não afirma entrega fim a fim somente porque um backend está verde. Ela mostra essa limitação explicitamente e destaca que o tail sampling pode descartar sucessos rápidos.
 
 ## Recuperação
 
